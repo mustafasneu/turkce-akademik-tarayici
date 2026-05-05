@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Skill çıktıları
+output/
+provenance_*.json
+provenance_*.jsonl
+*.bib
+*.csv
+*.xlsx
+*.ris
+*_apa7.txt
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
