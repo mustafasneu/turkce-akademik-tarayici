@@ -124,6 +124,11 @@ class DergiParkSearchResult:
     page_number: Optional[int] = None
     page_url: Optional[str] = None
 
+    # Verinin hangi kaynaktan geldigi: "dergipark-html" | "openalex"
+    # Atif uretmeden once openalex kaynakli kayitlar DergiPark'in kendisinden
+    # dogrulanmalidir (article_metadata / citation_fetch).
+    backend: str = "dergipark-html"
+
     def to_dict(self) -> dict:
         return asdict(self)
 
@@ -146,9 +151,19 @@ class DergiParkSearch:
         self,
         client: Optional[RespectfulHttpClient] = None,
         max_pages: int = 50,
+        backend: str = "auto",
     ):
+        """
+        Args:
+            backend: "auto"  — once DergiPark HTML'i denenir, engelliyse
+                                 OpenAlex'e dusulur (varsayilan)
+                     "html"  — yalnizca DergiPark HTML (su an robots.txt
+                                 tarafindan engelli; bos sonuc doner)
+                     "openalex" — dogrudan OpenAlex API
+        """
         self.client = client or get_default_client()
         self.max_pages = max_pages
+        self.backend = backend
 
     @staticmethod
     def _extract_article_url(href: str) -> Optional[tuple[str, str]]:
@@ -474,11 +489,27 @@ class DergiParkSearch:
         Yields:
             DergiParkSearchResult — her sonuç ayrı ayrı
         """
+        if self.backend == "openalex":
+            yield from self._search_via_openalex(filters, max_results)
+            return
+
         yielded = 0
         page = 1
 
         while page <= self.max_pages:
-            results, total, next_url, _ = self.search_page(filters, page)
+            results, total, next_url, fetch_result = self.search_page(filters, page)
+
+            # DergiPark arama yolu robots.txt ile engelli ve dogrulama
+            # duvarinin arkasinda. Sessizce "0 sonuc" donmek yerine izinli
+            # arka uca gec (backend="html" ile bu davranis kapatilabilir).
+            if not fetch_result.success and page == 1 and self.backend == "auto":
+                logger.info(
+                    "DergiPark HTML aramasi kullanilamiyor (%s) — "
+                    "OpenAlex arka ucuna geciliyor.",
+                    fetch_result.error,
+                )
+                yield from self._search_via_openalex(filters, max_results)
+                return
 
             if not results:
                 break
@@ -498,3 +529,17 @@ class DergiParkSearch:
             logger.warning(
                 f"DergiPark max_pages limiti ({self.max_pages}) aşıldı."
             )
+
+    def _search_via_openalex(
+        self,
+        filters: DergiParkSearchFilters,
+        max_results: Optional[int] = None,
+    ) -> Iterator[DergiParkSearchResult]:
+        """OpenAlex arka ucuna delege eder (bkz. dergipark/openalex_search.py)."""
+        from dergipark.openalex_search import OpenAlexDergiParkSearch
+
+        backend = OpenAlexDergiParkSearch(
+            client=self.client,
+            max_pages=self.max_pages,
+        )
+        yield from backend.search_all(filters, max_results=max_results)

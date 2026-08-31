@@ -15,6 +15,25 @@ Bu skill iki kanonik Türkçe akademik kaynaktan veri çeker:
 
 **Temel prensip: Halüsinasyon sıfır.** Skill yalnızca fetch'lenen URL'lerden gelen metadata ile çalışır. LLM'in hafızasından gelen hiçbir yazar/yıl/başlık/DOI kabul edilmez. Eksik alan varsa "veri yok" döner, **asla uydurmaz**.
 
+## Çalışma Ortamı — ÖNCE BUNU OKU
+
+Modüller CLI değil, **kütüphane**. Aşağıdaki tablodaki dosyalar doğrudan
+`python dergipark/search.py` şeklinde çalıştırılmaz; import edilir:
+
+```python
+from dergipark.search import DergiParkSearch, DergiParkSearchFilters
+
+results = list(DergiParkSearch().search_all(
+    DergiParkSearchFilters(q="duygu analizi", year_min=2020),
+    max_results=50,
+))
+```
+
+`shared` paketinin bulunabilmesi için skill kökü Python path'inde olmalı —
+ya o dizinden çalıştırın, ya `PYTHONPATH=.` verin, ya da venv'in
+`site-packages` klasörüne skill kökünü gösteren bir `.pth` dosyası koyun.
+Bağımlılıklar için `pip install -r requirements.txt`.
+
 ## Hızlı Referans
 
 | Görev | Modül | Çıktı |
@@ -22,7 +41,8 @@ Bu skill iki kanonik Türkçe akademik kaynaktan veri çeker:
 | Tezara'da tez ara | `tezara/search.py` | CSV + JSON |
 | Tek tez metaveri çek | `tezara/thesis_detail.py` | JSON |
 | Tezara PDF indir (izinli) | `tezara/pdf_download.py` | PDF |
-| DergiPark'ta makale ara | `dergipark/search.py` | CSV + JSON |
+| DergiPark'ta makale ara | `dergipark/search.py` (OpenAlex arka ucu ile) | CSV + JSON |
+| DergiPark anahtar kelime araması (doğrudan) | `dergipark/openalex_search.py` | CSV + JSON |
 | Tek makale metaveri çek | `dergipark/article_metadata.py` | JSON |
 | DergiPark BibTeX (resmi) | `dergipark/citation_fetch.py` | .bib |
 | DergiPark RIS (resmi) | `dergipark/citation_fetch.py` | .ris |
@@ -131,18 +151,43 @@ Boş alanlar: `"Belirtilmemiş."` → `null` olarak normalize edilir.
 
 ### 2. DergiPark
 
-#### Arama (`dergipark/search.py`)
+#### Arama (`dergipark/search.py` → `dergipark/openalex_search.py`)
 
-Strateji: HTML scraping + URL pattern.
+**DergiPark'ın kendi arama sayfası kullanılamaz.** İki nedenle:
 
-URL Pattern:
+1. `dergipark.org.tr/robots.txt` (kontrol: 2026-08-31) `/search`, `/tr/search`
+   ve `/en/search` yollarını **tüm** user-agent'lara kapatıyor.
+2. Arama isteği "gerçek kişi olduğunuzu doğrulayınız" duvarına yönleniyor;
+   HTTP 200 döndüğü için naif bir scraper bunu sessizce "0 sonuç" sanır.
 
+Bu duvarı aşmaya **çalışma**. `shared/http_client.py` bu yolları zaten engelli
+listesinde tutuyor ve duvarı tespit edip açık hata veriyor.
+
+Bunun yerine `DergiParkSearch` varsayılan olarak (`backend="auto"`) **OpenAlex
+REST API**'sine düşer: kayıt/anahtar gerektirmez, makine erişimi için
+tasarlanmıştır, DergiPark kapsaması yüksektir. Sonuçlar DergiPark'ın kanonik
+`journal_slug` + `article_id` çiftine indirgenir, böylece `article_metadata.py`
+ve `citation_fetch.py` değişmeden çalışır.
+
+```python
+from dergipark.search import DergiParkSearch, DergiParkSearchFilters
+s = DergiParkSearch()                     # backend="auto" (varsayılan)
+s = DergiParkSearch(backend="openalex")   # doğrudan OpenAlex
+s = DergiParkSearch(backend="html")       # eski yol; şu an boş döner
 ```
-dergipark.org.tr/tr/search?q={kelime}
-                          &section=articles
-```
 
-Tam eşleşme için `q="kelime"` (URL-encoded olarak `%22kelime%22`).
+Nezaket havuzu için opsiyonel: `export OPENALEX_MAILTO="siz@ornek.edu.tr"`
+(kullanıcı açıkça istemedikçe e-posta adresi gömme).
+
+**Halüsinasyon-sıfır açısından kritik:** OpenAlex bir *indeks*tir, metaveri
+DergiPark'tan gecikmeli senkronize olabilir. Her sonuç `backend` alanında
+kökenini taşır. `backend="openalex"` olan bir kayıttan **atıf üretmeden önce**
+`article_metadata.fetch_from_url(r.source_url)` veya
+`citation_fetch.fetch_bibtex(r.article_id)` ile DergiPark'ın kendisinden
+doğrula — bu iki yol robots.txt kapsamı dışında ve çalışır durumda.
+
+Filtre karşılıkları: `year_min`/`year_max`, `title_contains`, `author`,
+`institution`, `exact_phrase` alanları OpenAlex sorgu parametrelerine çevrilir.
 
 #### Makale Detayı (`dergipark/article_metadata.py`)
 

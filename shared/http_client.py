@@ -46,7 +46,20 @@ DEFAULT_MAX_RETRIES = 3
 
 # robots.txt'ye saygı: bu yolları fetch etmeyiz
 TEZARA_BLOCKED_PATHS = ["/admin", "/api/internal"]
-DERGIPARK_BLOCKED_PATHS = ["/admin", "/user/panel", "/login"]
+# DergiPark robots.txt (kontrol: 2026-08-31) /search yollarini TUM
+# user-agent'lara kapatiyor. Ayrica arama sayfasi "gercek kisi" dogrulama
+# duvarinin arkasinda. Anahtar kelime aramasi icin dergipark/openalex_search.py
+# kullanin (OpenAlex API — robots.txt kapsami disinda, resmi makine arayuzu).
+DERGIPARK_BLOCKED_PATHS = [
+    "/admin",
+    "/user/panel",
+    "/login",
+    "/tr/login",
+    "/en/login",
+    "/search",
+    "/tr/search",
+    "/en/search",
+]
 
 
 @dataclass
@@ -204,6 +217,26 @@ class RespectfulHttpClient:
                 # HTML için
                 response.encoding = response.apparent_encoding or "utf-8"
                 text = response.text
+
+            # Dogrulama duvari: DergiPark bot suphesinde HTTP 200 ile
+            # /search/verification sayfasini dondurur. Sessizce "0 sonuc"
+            # gibi gorunmesin diye acik hata olarak isaretle.
+            if "/search/verification" in str(response.url):
+                return FetchResult(
+                    url=response.url,
+                    status_code=response.status_code,
+                    text=None,
+                    fetched_at=fetched_at,
+                    content_hash=content_hash,
+                    elapsed_ms=elapsed_ms,
+                    success=False,
+                    error=(
+                        "DergiPark dogrulama duvari: arama 'gercek kisi' "
+                        "dogrulamasi istiyor. Anahtar kelime aramasi icin "
+                        "dergipark/openalex_search.py kullanin."
+                    ),
+                    headers=dict(response.headers),
+                )
 
             return FetchResult(
                 url=response.url,
